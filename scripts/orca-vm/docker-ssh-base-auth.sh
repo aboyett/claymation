@@ -11,17 +11,22 @@ fi
 
 base_name="$(resolve_value BASE_NAME baseName claymation)"
 base_tag="orca-${base_name}-base:latest"
-auth_name="orca-${base_name}-auth"
+auth_name="orca-${base_name}-auth-$$"
 auth_tag="orca-${base_name}-auth:latest"
-source_ref="$(resolve_value DOCKER_SSH_SOURCE_IMAGE baseImage "$base_tag")"
 
-if ! source_id="$(docker image inspect "$source_ref" --format '{{.Id}}' 2>/dev/null)"; then
-  log "Base image not found: ${source_ref}. Run docker-ssh-base-snapshot.sh first."
+if ! base_id="$(docker image inspect "$base_tag" --format '{{.Id}}' 2>/dev/null)"; then
+  log "Base image tag not found: ${base_tag}. Run docker-ssh-base-snapshot.sh first."
   exit 1
 fi
-
-ensure_ssh_key
-pubkey="$(cat "$ORCA_VM_KEY_FILE.pub")"
+source_ref="${DOCKER_SSH_SOURCE_IMAGE:-$base_tag}"
+if ! source_id="$(docker image inspect "$source_ref" --format '{{.Id}}' 2>/dev/null)"; then
+  log "Base image not found: ${source_ref}."
+  exit 1
+fi
+if [ "$source_id" != "$base_id" ]; then
+  log "DOCKER_SSH_SOURCE_IMAGE (${source_ref}) does not match ${base_tag}. Rebuild the base image instead."
+  exit 1
+fi
 
 cleanup_auth_container() {
   docker rm -f "$auth_name" >/dev/null 2>&1 || true
@@ -29,14 +34,14 @@ cleanup_auth_container() {
 trap cleanup_auth_container EXIT
 
 docker rm -f "$auth_name" >/dev/null 2>&1 || true
-log "Starting auth container ${auth_name} from ${source_ref}..."
-docker run -d --name "$auth_name" -e "ORCA_SSH_PUBLIC_KEY=$pubkey" "$source_id" >/dev/null
+log "Starting auth container ${auth_name} from ${base_tag}..."
+docker run -d --name "$auth_name" "$base_id" >/dev/null
 
 if ! docker exec -u orca -e HOME=/home/orca -w /home/orca "$auth_name" \
   gh auth status >/dev/null 2>&1; then
   token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
   if [ -z "$token" ]; then
-    token="$(gh auth token 2>/dev/null || true)"
+    token="$(gh auth token --hostname github.com 2>/dev/null || true)"
   fi
   if [ -z "$token" ]; then
     log "No GitHub token found. Set GH_TOKEN/GITHUB_TOKEN or log in with gh auth login on this desktop."
@@ -86,8 +91,8 @@ docker exec -u root "$auth_name" \
   bash -lc 'rm -f /etc/ssh/ssh_host_* /home/orca/.ssh/authorized_keys' >&2
 docker stop "$auth_name" >/dev/null
 new_id="$(docker commit \
-  --change='ENTRYPOINT ["/usr/local/bin/orca-docker-ssh-entrypoint"]' \
-  --change="LABEL org.orca.base-image-id=${source_id}" \
+  --change 'ENTRYPOINT ["/usr/local/bin/orca-docker-ssh-entrypoint"]' \
+  --change "LABEL org.orca.base-image-id=${source_id}" \
   "$auth_name" | tail -n 1)"
 if [ -z "$new_id" ]; then
   log "docker commit did not return an image id."
@@ -101,6 +106,4 @@ if [ "$entrypoint" != '["/usr/local/bin/orca-docker-ssh-entrypoint"]' ]; then
 fi
 
 docker tag "$new_id" "$auth_tag"
-merge_state baseName "$base_name" baseImage "$base_tag" authImage "$auth_tag" \
-  snapshotId "$auth_tag" authSourceSnapshotId "$source_ref"
 cat "$ORCA_VM_STATE_FILE"

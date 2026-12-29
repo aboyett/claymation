@@ -15,5 +15,4 @@ if ! docker image inspect "$base_tag" >/dev/null 2>&1; then
   exit 1
 fi
 
-merge_state baseName "$base_name" baseImage "$base_tag" authImage "" snapshotId "$base_tag" authSourceSnapshotId ""
 cat "$ORCA_VM_STATE_FILE"

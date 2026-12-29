@@ -1,9 +1,5 @@
 {
   "baseName": "claymation",
-  "baseImage": "orca-claymation-base:latest",
-  "authImage": "orca-claymation-auth:latest",
-  "snapshotId": "orca-claymation-auth:latest",
-  "authSourceSnapshotId": "orca-claymation-base:latest",
   "projectRoot": "/home/orca/claymation",
   "repoUrl": "https://github.com/fournarin/claymation.git",
   "pushRemoteUrl": "https://github.com/fournarin/claymation.git",

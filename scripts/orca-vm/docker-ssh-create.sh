@@ -10,10 +10,9 @@ name="$(container_name_for "orca-${recipe_id}-${instance_id}")"
 
 base_name="$(resolve_value BASE_NAME baseName claymation)"
 base_tag="orca-${base_name}-base:latest"
-auth_image="$(resolve_value DOCKER_SSH_IMAGE authImage '')"
+auth_image="$(env_value DOCKER_SSH_IMAGE)"
 if [ -z "$auth_image" ]; then
-  log "No authenticated image configured. Run docker-ssh-base-snapshot.sh and docker-ssh-base-auth.sh first."
-  exit 1
+  auth_image="orca-${base_name}-auth:latest"
 fi
 if ! docker image inspect "$auth_image" >/dev/null 2>&1; then
   log "Authenticated image not found: ${auth_image}. Run docker-ssh-base-snapshot.sh and docker-ssh-base-auth.sh first."
@@ -21,13 +20,17 @@ if ! docker image inspect "$auth_image" >/dev/null 2>&1; then
 fi
 
 auth_base_id="$(docker image inspect "$auth_image" --format '{{index .Config.Labels "org.orca.base-image-id"}}' 2>/dev/null || true)"
-base_ref="$(resolve_value BASE_IMAGE baseImage "$base_tag")"
-if [ -n "$auth_base_id" ] && docker image inspect "$base_ref" >/dev/null 2>&1; then
-  current_base_id="$(docker image inspect "$base_ref" --format '{{.Id}}')"
-  if [ "$auth_base_id" != "$current_base_id" ]; then
-    log "Authenticated image was built from an older base image. Re-run docker-ssh-base-snapshot.sh and docker-ssh-base-auth.sh."
-    exit 1
-  fi
+if [ -z "$auth_base_id" ]; then
+  log "Authenticated image is missing its base-image label: ${auth_image}."
+  exit 1
+fi
+if ! base_id="$(docker image inspect "$base_tag" --format '{{.Id}}' 2>/dev/null)"; then
+  log "Base image tag not found: ${base_tag}. Run docker-ssh-base-snapshot.sh first."
+  exit 1
+fi
+if [ "$auth_base_id" != "$base_id" ]; then
+  log "Authenticated image was built from an older base image. Re-run docker-ssh-base-snapshot.sh and docker-ssh-base-auth.sh."
+  exit 1
 fi
 
 if docker inspect "$name" >/dev/null 2>&1; then
@@ -45,6 +48,7 @@ ssh_host="$(resolve_value SSH_HOST host '127.0.0.1')"
 ensure_ssh_key
 pubkey="$(cat "$ORCA_VM_KEY_FILE.pub")"
 
+created=0
 entry_port=""
 resource_id=""
 cleanup_on_error() {
@@ -56,7 +60,9 @@ cleanup_on_error() {
     if [ -n "$resource_id" ]; then
       remove_metadata "$resource_id"
     fi
-    docker rm -f "$name" >/dev/null 2>&1 || true
+    if [ "$created" = 1 ]; then
+      docker rm -f "${resource_id:-$name}" >/dev/null 2>&1 || true
+    fi
   fi
 }
 trap cleanup_on_error EXIT
@@ -64,6 +70,7 @@ trap cleanup_on_error EXIT
 log "Starting container ${name} from ${auth_image}..."
 docker run -d --name "$name" -p 127.0.0.1::22 \
   -e "ORCA_SSH_PUBLIC_KEY=$pubkey" "$auth_image" >/dev/null
+created=1
 resource_id="$(docker inspect --format '{{.Id}}' "$name")"
 
 port=""
