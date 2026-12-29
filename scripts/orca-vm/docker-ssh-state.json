@@ -1,7 +1,9 @@
 {
   "baseName": "claymation",
-  "snapshotId": "sha256:937942f77c52fca34abb4308654c4afb8a7be62ed9ce65efab8cc5cda014a096",
-  "authSourceSnapshotId": "sha256:373d75411349ea46c2e11c87c98338fad31535b316734786669414dabc635cab",
+  "baseImage": "orca-claymation-base:latest",
+  "authImage": "orca-claymation-auth:latest",
+  "snapshotId": "orca-claymation-auth:latest",
+  "authSourceSnapshotId": "orca-claymation-base:latest",
   "projectRoot": "/home/orca/claymation",
   "repoUrl": "https://github.com/fournarin/claymation.git",
   "pushRemoteUrl": "https://github.com/fournarin/claymation.git",

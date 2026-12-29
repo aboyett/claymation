@@ -11,7 +11,7 @@ fi
 
 docker start "$resource_id" >/dev/null
 
-port="$(docker port "$resource_id" 22/tcp 2>/dev/null | head -n 1 | sed -E 's/.*:([0-9]+)$/\1/' || true)"
+port="$(published_port "$resource_id")"
 if [ -z "$port" ]; then
   echo "Container has no published SSH port" >&2
   exit 1
@@ -22,13 +22,20 @@ ssh_user="$(resolve_value SSH_USER sshUser 'orca')"
 ssh_host="$(resolve_value SSH_HOST host '127.0.0.1')"
 ensure_ssh_key
 
-ssh_opts=(-i "$ORCA_VM_KEY_FILE" -p "$port" -o BatchMode=yes -o StrictHostKeyChecking=yes \
-  -o IdentitiesOnly=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=5)
-for _ in $(seq 1 30); do
-  if ssh "${ssh_opts[@]}" "${ssh_user}@${ssh_host}" 'true' >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.5
-done
+old_port="$(metadata_read "$resource_id" port)"
+old_host="$(metadata_read "$resource_id" host)"
+if [ -n "$old_port" ] && [ "$old_port" != "$port" ]; then
+  remove_known_host "${old_host:-$ssh_host}" "$old_port"
+fi
+
+if ! upsert_known_host "$resource_id" "$ssh_host" "$port"; then
+  echo "Container has no readable SSH host key" >&2
+  exit 1
+fi
+if ! wait_for_ssh "$port" "$ssh_user" "$ssh_host"; then
+  echo "SSH did not become ready on ${ssh_host}:${port}" >&2
+  docker logs "$resource_id" >&2 || true
+  exit 1
+fi
 
 emit_connection_result "$resource_id" "$port" "$project_root" "$ssh_user" "$ssh_host" "$ORCA_VM_KEY_FILE"

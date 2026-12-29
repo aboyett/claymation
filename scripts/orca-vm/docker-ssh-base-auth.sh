@@ -4,39 +4,33 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 log() { printf '%s\n' "$*" >&2; }
 
-mode="${1:-run}"
+if [ "$#" -gt 0 ]; then
+  log "Unknown argument: $1"
+  exit 2
+fi
+
 base_name="$(resolve_value BASE_NAME baseName claymation)"
+base_tag="orca-${base_name}-base:latest"
 auth_name="orca-${base_name}-auth"
 auth_tag="orca-${base_name}-auth:latest"
-source_id="$(resolve_value DOCKER_SSH_SOURCE_IMAGE snapshotId '')"
+source_ref="$(resolve_value DOCKER_SSH_SOURCE_IMAGE baseImage "$base_tag")"
 
-if [ -z "$source_id" ]; then
-  log "No base snapshot id in state. Run docker-ssh-base-snapshot.sh first."
-  exit 1
-fi
-if ! docker image inspect "$source_id" >/dev/null 2>&1; then
-  log "Base image not found: ${source_id}"
+if ! source_id="$(docker image inspect "$source_ref" --format '{{.Id}}' 2>/dev/null)"; then
+  log "Base image not found: ${source_ref}. Run docker-ssh-base-snapshot.sh first."
   exit 1
 fi
 
 ensure_ssh_key
 pubkey="$(cat "$ORCA_VM_KEY_FILE.pub")"
 
-KEEP_ON_ERROR=0
-cleanup_on_error() {
-  local rc=$?
-  if [ "$rc" -ne 0 ] && [ "$KEEP_ON_ERROR" != 1 ]; then
-    docker rm -f "$auth_name" >/dev/null 2>&1 || true
-  fi
+cleanup_auth_container() {
+  docker rm -f "$auth_name" >/dev/null 2>&1 || true
 }
-trap cleanup_on_error EXIT
+trap cleanup_auth_container EXIT
 
-if [ -z "$(docker ps -a --format '{{.Names}}' | grep -Fx "$auth_name" || true)" ]; then
-  log "Starting auth container ${auth_name} from ${source_id}..."
-  docker run -d --name "$auth_name" -e "ORCA_SSH_PUBLIC_KEY=$pubkey" "$source_id" >/dev/null
-else
-  docker start "$auth_name" >/dev/null
-fi
+docker rm -f "$auth_name" >/dev/null 2>&1 || true
+log "Starting auth container ${auth_name} from ${source_ref}..."
+docker run -d --name "$auth_name" -e "ORCA_SSH_PUBLIC_KEY=$pubkey" "$source_id" >/dev/null
 
 if ! docker exec -u orca -e HOME=/home/orca -w /home/orca "$auth_name" \
   gh auth status >/dev/null 2>&1; then
@@ -87,18 +81,14 @@ if ! litellm_authed; then
   exit 1
 fi
 
-if [ "$mode" = "--prepare" ]; then
-  log "LocalLLM credential imported into ${auth_name}."
-  exit 0
-fi
-
 log "Stopping and committing authenticated image ${auth_tag}..."
 docker exec -u root "$auth_name" \
   bash -lc 'rm -f /etc/ssh/ssh_host_* /home/orca/.ssh/authorized_keys' >&2
 docker stop "$auth_name" >/dev/null
 new_id="$(docker commit \
   --change='ENTRYPOINT ["/usr/local/bin/orca-docker-ssh-entrypoint"]' \
-  "$auth_name" "$auth_tag" | tail -n 1)"
+  --change="LABEL org.orca.base-image-id=${source_id}" \
+  "$auth_name" | tail -n 1)"
 if [ -z "$new_id" ]; then
   log "docker commit did not return an image id."
   exit 1
@@ -110,6 +100,7 @@ if [ "$entrypoint" != '["/usr/local/bin/orca-docker-ssh-entrypoint"]' ]; then
   exit 1
 fi
 
-merge_state snapshotId "$new_id" authSourceSnapshotId "$source_id"
-docker rm -f "$auth_name" >/dev/null 2>&1 || true
+docker tag "$new_id" "$auth_tag"
+merge_state baseName "$base_name" baseImage "$base_tag" authImage "$auth_tag" \
+  snapshotId "$auth_tag" authSourceSnapshotId "$source_ref"
 cat "$ORCA_VM_STATE_FILE"

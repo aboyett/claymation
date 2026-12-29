@@ -1,0 +1,4 @@
+*
+!Dockerfile
+!opencode-config.json
+!orca-docker-ssh-entrypoint

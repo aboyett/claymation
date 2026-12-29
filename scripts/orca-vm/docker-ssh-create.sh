@@ -8,13 +8,30 @@ instance_id="${ORCA_VM_INSTANCE_ID:-$(node -e 'process.stdout.write(require("cry
 recipe_id="${ORCA_RECIPE_ID:-docker-ssh}"
 name="$(container_name_for "orca-${recipe_id}-${instance_id}")"
 
-snapshot_id="$(resolve_value DOCKER_SSH_IMAGE snapshotId '')"
-if [ -z "$snapshot_id" ]; then
-  log "No authenticated snapshot id in state. Run docker-ssh-base-snapshot.sh and docker-ssh-base-auth.sh first."
+base_name="$(resolve_value BASE_NAME baseName claymation)"
+base_tag="orca-${base_name}-base:latest"
+auth_image="$(resolve_value DOCKER_SSH_IMAGE authImage '')"
+if [ -z "$auth_image" ]; then
+  log "No authenticated image configured. Run docker-ssh-base-snapshot.sh and docker-ssh-base-auth.sh first."
   exit 1
 fi
-if ! docker image inspect "$snapshot_id" >/dev/null 2>&1; then
-  log "Authenticated image not found: ${snapshot_id}"
+if ! docker image inspect "$auth_image" >/dev/null 2>&1; then
+  log "Authenticated image not found: ${auth_image}. Run docker-ssh-base-snapshot.sh and docker-ssh-base-auth.sh first."
+  exit 1
+fi
+
+auth_base_id="$(docker image inspect "$auth_image" --format '{{index .Config.Labels "org.orca.base-image-id"}}' 2>/dev/null || true)"
+base_ref="$(resolve_value BASE_IMAGE baseImage "$base_tag")"
+if [ -n "$auth_base_id" ] && docker image inspect "$base_ref" >/dev/null 2>&1; then
+  current_base_id="$(docker image inspect "$base_ref" --format '{{.Id}}')"
+  if [ "$auth_base_id" != "$current_base_id" ]; then
+    log "Authenticated image was built from an older base image. Re-run docker-ssh-base-snapshot.sh and docker-ssh-base-auth.sh."
+    exit 1
+  fi
+fi
+
+if docker inspect "$name" >/dev/null 2>&1; then
+  log "Container already exists: ${name}. Destroy it or retry with a new instance id."
   exit 1
 fi
 
@@ -28,22 +45,30 @@ ssh_host="$(resolve_value SSH_HOST host '127.0.0.1')"
 ensure_ssh_key
 pubkey="$(cat "$ORCA_VM_KEY_FILE.pub")"
 
+entry_port=""
+resource_id=""
 cleanup_on_error() {
   local rc=$?
   if [ "$rc" -ne 0 ]; then
+    if [ -n "$entry_port" ]; then
+      remove_known_host "$ssh_host" "$entry_port"
+    fi
+    if [ -n "$resource_id" ]; then
+      remove_metadata "$resource_id"
+    fi
     docker rm -f "$name" >/dev/null 2>&1 || true
   fi
 }
 trap cleanup_on_error EXIT
 
-docker rm -f "$name" >/dev/null 2>&1 || true
-log "Starting container ${name} from ${snapshot_id}..."
+log "Starting container ${name} from ${auth_image}..."
 docker run -d --name "$name" -p 127.0.0.1::22 \
-  -e "ORCA_SSH_PUBLIC_KEY=$pubkey" "$snapshot_id" >/dev/null
+  -e "ORCA_SSH_PUBLIC_KEY=$pubkey" "$auth_image" >/dev/null
+resource_id="$(docker inspect --format '{{.Id}}' "$name")"
 
 port=""
 for _ in $(seq 1 50); do
-  port="$(docker port "$name" 22/tcp 2>/dev/null | head -n 1 | sed -E 's/.*:([0-9]+)$/\1/' || true)"
+  port="$(published_port "$name")"
   if [ -n "$port" ]; then
     break
   fi
@@ -55,43 +80,17 @@ if [ -z "$port" ]; then
   exit 1
 fi
 
-host_key=""
-for _ in $(seq 1 100); do
-  host_key="$(docker exec "$name" sh -c 'cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null' || true)"
-  if [ -n "$host_key" ]; then
-    break
-  fi
-  sleep 0.2
-done
-if [ -z "$host_key" ]; then
+if ! upsert_known_host "$resource_id" "$ssh_host" "$port"; then
   log "Container did not generate an SSH host key."
   docker logs "$name" >&2 || true
   exit 1
 fi
+entry_port="$port"
 
-known_hosts="$HOME/.ssh/known_hosts"
-mkdir -p "$HOME/.ssh"
-chmod 700 "$HOME/.ssh"
-touch "$known_hosts"
-chmod 600 "$known_hosts"
-ssh-keygen -R "[$ssh_host]:$port" -f "$known_hosts" >/dev/null 2>&1 || true
-printf '[%s]:%s %s\n' "$ssh_host" "$port" "$host_key" >> "$known_hosts"
-
-ssh_opts=(-i "$ORCA_VM_KEY_FILE" -p "$port" -o BatchMode=yes -o StrictHostKeyChecking=yes \
-  -o IdentitiesOnly=yes -o UserKnownHostsFile="$known_hosts" -o ConnectTimeout=5)
-
-ready=0
-for _ in $(seq 1 60); do
-  if ssh "${ssh_opts[@]}" "${ssh_user}@${ssh_host}" 'true' >/dev/null 2>&1; then
-    ready=1
-    break
-  fi
-  sleep 0.5
-done
-if [ "$ready" != 1 ]; then
+if ! wait_for_ssh "$port" "$ssh_user" "$ssh_host"; then
   log "SSH did not become ready on ${ssh_host}:${port}."
   docker logs "$name" >&2 || true
-  ssh "${ssh_opts[@]}" "${ssh_user}@${ssh_host}" 'true' >&2 || true
+  run_ssh "$port" "$ssh_user" "$ssh_host" true >&2 || true
   exit 1
 fi
 
@@ -111,9 +110,8 @@ if [ -n "$push_remote_url" ]; then
 fi
 git fetch origin "$repo_ref"
 git checkout -B "$repo_ref" FETCH_HEAD'
-ssh "${ssh_opts[@]}" "${ssh_user}@${ssh_host}" \
+run_ssh "$port" "$ssh_user" "$ssh_host" \
   "$(printf 'project_root=%q repo_url=%q push_remote_url=%q repo_ref=%q bash -lc %q' \
     "$project_root" "$repo_url" "$push_remote_url" "$repo_ref" "$remote_sync")" >&2
 
-resource_id="$(docker inspect --format '{{.Id}}' "$name")"
 emit_connection_result "$resource_id" "$port" "$project_root" "$ssh_user" "$ssh_host" "$ORCA_VM_KEY_FILE"

@@ -2,7 +2,6 @@
 # Shared helpers for the local Docker SSH recipe. Source after set -euo pipefail.
 
 ORCA_VM_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ORCA_VM_REPO_ROOT="$(cd "$ORCA_VM_SCRIPT_DIR/../.." && pwd)"
 ORCA_VM_STATE_FILE="$ORCA_VM_SCRIPT_DIR/docker-ssh-state.json"
 ORCA_VM_KEY_FILE="$ORCA_VM_SCRIPT_DIR/orca-docker-ssh-key"
 
@@ -10,10 +9,8 @@ json_value() {
   node -e '
     const fs = require("fs");
     const [file, key] = process.argv.slice(1);
-    try {
-      const state = JSON.parse(fs.readFileSync(file, "utf8"));
-      process.stdout.write(state[key] == null ? "" : String(state[key]));
-    } catch {}
+    const state = JSON.parse(fs.readFileSync(file, "utf8"));
+    process.stdout.write(state[key] == null ? "" : String(state[key]));
   ' "$ORCA_VM_STATE_FILE" "$1"
 }
 
@@ -38,9 +35,13 @@ merge_state() {
     const fs = require("fs");
     const [file, ...pairs] = process.argv.slice(1);
     let state = {};
-    try { state = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
+    if (fs.existsSync(file)) {
+      state = JSON.parse(fs.readFileSync(file, "utf8"));
+    }
     for (let i = 0; i < pairs.length; i += 2) state[pairs[i]] = pairs[i + 1];
-    fs.writeFileSync(file, JSON.stringify(state, null, 2) + "\n");
+    const tmp = `${file}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n");
+    fs.renameSync(tmp, file);
   ' "$ORCA_VM_STATE_FILE" "$@"
 }
 
@@ -86,6 +87,103 @@ lifecycle_resource_id() {
   [ -n "$instance_id" ] || return 0
   name="$(container_name_for "orca-${recipe_id}-${instance_id}")"
   docker ps -aq -f "name=^/${name}$" | head -n 1
+}
+
+published_port() {
+  docker port "$1" 22/tcp 2>/dev/null | head -n 1 | sed -E 's/.*:([0-9]+)$/\1/' || true
+}
+
+read_host_key() {
+  local container="$1" key
+  key="$(docker exec "$container" cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null || true)"
+  if [ -z "$key" ]; then
+    key="$(docker cp "$container:/etc/ssh/ssh_host_ed25519_key.pub" - 2>/dev/null | tar -xOf - 2>/dev/null || true)"
+  fi
+  printf '%s' "$key"
+}
+
+metadata_file() {
+  printf '%s/.cache/orca-docker-ssh/%s.json' "$HOME" "$1"
+}
+
+write_metadata() {
+  local resource_id="$1" host="$2" port="$3" host_key="$4" dir file
+  dir="$HOME/.cache/orca-docker-ssh"
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  file="$(metadata_file "$resource_id")"
+  node -e '
+    const fs = require("fs");
+    const [file, host, port, hostKey] = process.argv.slice(1);
+    const tmp = `${file}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ host, port: Number(port), hostKey }) + "\n");
+    fs.renameSync(tmp, file);
+  ' "$file" "$host" "$port" "$host_key"
+}
+
+metadata_read() {
+  local file
+  file="$(metadata_file "$1")"
+  if [ ! -f "$file" ]; then
+    return 0
+  fi
+  node -e '
+    const fs = require("fs");
+    const [file, key] = process.argv.slice(1);
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    process.stdout.write(data[key] == null ? "" : String(data[key]));
+  ' "$file" "$2"
+}
+
+remove_metadata() {
+  rm -f "$(metadata_file "$1")"
+}
+
+upsert_known_host() {
+  local container="$1" host="$2" port="$3" key="" known_hosts="$HOME/.ssh/known_hosts" _
+  for _ in $(seq 1 100); do
+    key="$(read_host_key "$container")"
+    if [ -n "$key" ]; then
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$key" ]; then
+    return 1
+  fi
+  mkdir -p "$HOME/.ssh"
+  chmod 700 "$HOME/.ssh"
+  touch "$known_hosts"
+  chmod 600 "$known_hosts"
+  ssh-keygen -R "[$host]:$port" -f "$known_hosts" >/dev/null 2>&1 || true
+  printf '[%s]:%s %s\n' "$host" "$port" "$key" >> "$known_hosts"
+  write_metadata "$container" "$host" "$port" "$key"
+}
+
+remove_known_host() {
+  local host="$1" port="$2" known_hosts="$HOME/.ssh/known_hosts"
+  if [ -f "$known_hosts" ]; then
+    ssh-keygen -R "[$host]:$port" -f "$known_hosts" >/dev/null 2>&1 || true
+  fi
+}
+
+run_ssh() {
+  local port="$1" user="$2" host="$3"
+  shift 3
+  ssh -i "$ORCA_VM_KEY_FILE" -p "$port" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    -o IdentitiesOnly=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+    -o ConnectTimeout=5 "${user}@${host}" "$@"
+}
+
+wait_for_ssh() {
+  local port="$1" user="$2" host="$3" _
+  for _ in $(seq 1 60); do
+    if run_ssh "$port" "$user" "$host" true >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
 }
 
 emit_connection_result() {
