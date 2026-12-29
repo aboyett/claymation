@@ -6,3 +6,5 @@ gallery/.reel-*/
 gallery/.breakdown-*/
 .DS_Store
 package-lock.json
+scripts/orca-vm/orca-docker-ssh-key
+scripts/orca-vm/orca-docker-ssh-key.pub

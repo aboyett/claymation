@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mkdir -p /run/sshd /home/orca/.ssh
+if [ -n "${ORCA_SSH_PUBLIC_KEY:-}" ]; then
+  printf '%s\n' "$ORCA_SSH_PUBLIC_KEY" > /home/orca/.ssh/authorized_keys
+  chown -R orca:orca /home/orca/.ssh
+  chmod 700 /home/orca/.ssh
+  chmod 600 /home/orca/.ssh/authorized_keys
+fi
+
+ssh-keygen -A
+exec /usr/sbin/sshd -D -e
