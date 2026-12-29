@@ -2,7 +2,7 @@
   "baseName": "claymation",
   "projectRoot": "/home/orca/claymation",
   "repoUrl": "https://github.com/fournarin/claymation.git",
-  "pushRemoteUrl": "https://github.com/fournarin/claymation.git",
+  "pushRemoteUrl": "",
   "repoRef": "main",
   "sshUser": "orca",
   "host": "127.0.0.1"

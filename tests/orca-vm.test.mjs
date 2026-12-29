@@ -471,7 +471,13 @@ test('state file holds static config without runtime image fields', () => {
     assert.equal(Object.hasOwn(state, key), false, `state must not contain runtime field ${key}`);
   }
   assert.equal(typeof state.baseName, 'string');
-  assert.equal(typeof state.repoUrl, 'string');
+  assert.equal(state.repoUrl, 'https://github.com/fournarin/claymation.git');
+  assert.equal(state.pushRemoteUrl, '');
+});
+
+test('OpenCode config keeps the LocalLLM endpoint parameterized', () => {
+  const config = JSON.parse(fs.readFileSync(path.join(scriptsDir, 'opencode-config.json'), 'utf8'));
+  assert.equal(config.providers.litellm.settings.baseURL, '__LOCALLLM_BASE_URL__');
 });
 
 test('base scripts leave the tracked state file byte-identical', (t) => {
@@ -484,7 +490,9 @@ test('base scripts leave the tracked state file byte-identical', (t) => {
 
   const auth = makeSandbox(t);
   const authState = fs.readFileSync(path.join(auth.scripts, 'docker-ssh-state.json'));
-  const authResult = auth.run('docker-ssh-base-auth.sh');
+  const authResult = auth.run('docker-ssh-base-auth.sh', [], {
+    env: { LOCALLLM_BASE_URL: 'https://llm.example.test/v1' },
+  });
   assert.equal(authResult.error, undefined);
   assert.equal(authResult.status, 0, authResult.stderr);
   assert.deepEqual(fs.readFileSync(path.join(auth.scripts, 'docker-ssh-state.json')), authState);

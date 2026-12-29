@@ -9,7 +9,7 @@ environmentRecipes:
     suspend: ./scripts/orca-vm/docker-ssh-suspend.sh
     resume: ./scripts/orca-vm/docker-ssh-resume.sh
     destroy: ./scripts/orca-vm/docker-ssh-destroy.sh
-    passEnv: [GH_TOKEN, GITHUB_TOKEN, GH_CONFIG_DIR, DBUS_SESSION_BUS_ADDRESS, 'DOCKER_*']
+    passEnv: [GH_TOKEN, GITHUB_TOKEN, GH_CONFIG_DIR, DBUS_SESSION_BUS_ADDRESS, PUSH_REMOTE_URL, 'DOCKER_*']
     timeoutSeconds:
       create: 1800
       destroy: 120

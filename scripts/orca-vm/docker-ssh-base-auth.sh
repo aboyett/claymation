@@ -9,6 +9,12 @@ if [ "$#" -gt 0 ]; then
   exit 2
 fi
 
+local_llm_base_url="${LOCALLLM_BASE_URL:-}"
+if [ -z "$local_llm_base_url" ]; then
+  log "LOCALLLM_BASE_URL must be set to the LiteLLM /v1 endpoint."
+  exit 1
+fi
+
 base_name="$(resolve_value BASE_NAME baseName claymation)"
 base_tag="orca-${base_name}-base:latest"
 auth_name="orca-${base_name}-auth-$$"
@@ -36,6 +42,19 @@ trap cleanup_auth_container EXIT
 docker rm -f "$auth_name" >/dev/null 2>&1 || true
 log "Starting auth container ${auth_name} from ${base_tag}..."
 docker run -d --name "$auth_name" "$base_id" >/dev/null
+
+if ! docker exec -u orca -e HOME=/home/orca -e LOCALLLM_BASE_URL="$local_llm_base_url" "$auth_name" \
+  node -e '
+    const fs = require("fs");
+    const file = process.env.HOME + "/.config/opencode/opencode.json";
+    const url = process.env.LOCALLLM_BASE_URL;
+    const text = fs.readFileSync(file, "utf8");
+    if (!text.includes("__LOCALLLM_BASE_URL__")) process.exit(1);
+    fs.writeFileSync(file, text.replaceAll("__LOCALLLM_BASE_URL__", url));
+  '; then
+  log "Failed to render LOCALLLM_BASE_URL into OpenCode config."
+  exit 1
+fi
 
 if ! docker exec -u orca -e HOME=/home/orca -w /home/orca "$auth_name" \
   gh auth status >/dev/null 2>&1; then

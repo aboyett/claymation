@@ -39,7 +39,7 @@ if docker inspect "$name" >/dev/null 2>&1; then
 fi
 
 repo_url="$(resolve_value ORCA_REPO_URL repoUrl 'https://github.com/fournarin/claymation.git')"
-push_remote_url="$(resolve_value PUSH_REMOTE_URL pushRemoteUrl 'https://github.com/fournarin/claymation.git')"
+push_remote_url="$(resolve_value PUSH_REMOTE_URL pushRemoteUrl '')"
 repo_ref="$(resolve_value ORCA_REPO_REF repoRef 'main')"
 project_root="$(resolve_value PROJECT_ROOT projectRoot '/home/orca/claymation')"
 ssh_user="$(resolve_value SSH_USER sshUser 'orca')"
